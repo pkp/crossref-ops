@@ -236,30 +236,22 @@ class PreprintCrossrefXmlFilter extends \PKP\plugins\importexport\native\filter\
         $isFirst = true;
         foreach ($publication->getData('authors') as $author) {
             /** @var Author $author */
-            $contribRoleIds = $author->getContributorRoleIdentifiers();
-
-            // Role 'other' not supported yet in 5.4.0, do not export that role and skip if no other roles are assigned.
-            $contribRoleIds = array_values(array_diff($contribRoleIds, [ContributorRoleIdentifier::OTHER->getName()]));
-            if (empty($contribRoleIds)) {
-                continue;
-            }
-
-            // Crossref allows only one role per person_name
-            // prioritize AUTHOR role if present, otherwise use the first role in the list
-            // https://www.crossref.org/documentation/schema-library/markup-guide-metadata-segments/contributors/#00011
-            $contributorRole = in_array(ContributorRoleIdentifier::AUTHOR->getName(), $contribRoleIds)
-                ? ContributorRoleIdentifier::AUTHOR->getName()
-                : $contribRoleIds[0];
-
-            $contributorRole = strtolower(str_replace('_', '-', $contributorRole));
             $contributorType = $author->getData('contributorType');
             $sequence = $isFirst ? 'first' : 'additional';
 
             // Contributor type ORGANIZATION
             if ($contributorType === ContributorType::ORGANIZATION->getName()) {
                 $organizationNode = $doc->createElementNS($deployment->getNamespace(), 'organization', htmlspecialchars($author->getLocalizedOrganizationName($locale), ENT_COMPAT, 'UTF-8'));
-                $organizationNode->setAttribute('contributor_role', $contributorRole);
                 $organizationNode->setAttribute('sequence', $sequence);
+                // Organization does not support the new role elements and only allows one contributor_role attribute.
+                // Prioritize AUTHOR if present, otherwise use the first role.
+                $contribRoleIds = $author->getContributorRoleIdentifiers();
+                if (!empty($contribRoleIds)) {
+                    $contributorRole = in_array(ContributorRoleIdentifier::AUTHOR->getName(), $contribRoleIds)
+                        ? ContributorRoleIdentifier::AUTHOR->getName()
+                        : $contribRoleIds[0];
+                    $organizationNode->setAttribute('contributor_role', strtolower(str_replace('_', '-', $contributorRole)));
+                }
                 $contributorsNode->appendChild($organizationNode);
                 $isFirst = false;
                 continue;
@@ -268,8 +260,8 @@ class PreprintCrossrefXmlFilter extends \PKP\plugins\importexport\native\filter\
             // Contributor type ANONYMOUS
             if ($contributorType === ContributorType::ANONYMOUS->getName()) {
                 $anonymousNode = $doc->createElementNS($deployment->getNamespace(), 'anonymous');
-                $anonymousNode->setAttribute('contributor_role', $contributorRole);
                 $anonymousNode->setAttribute('sequence', $sequence);
+                $this->appendRoleNodes($doc, $anonymousNode, $author);
                 $this->appendAffiliationsNode($doc, $anonymousNode, $author, $locale);
                 $contributorsNode->appendChild($anonymousNode);
                 $isFirst = false;
@@ -278,7 +270,6 @@ class PreprintCrossrefXmlFilter extends \PKP\plugins\importexport\native\filter\
 
             // Contributor type PERSON
             $personNameNode = $doc->createElementNS($deployment->getNamespace(), 'person_name');
-            $personNameNode->setAttribute('contributor_role', $contributorRole);
             $personNameNode->setAttribute('sequence', $sequence);
 
             $familyNames = $author->getFamilyName(null);
@@ -293,6 +284,7 @@ class PreprintCrossrefXmlFilter extends \PKP\plugins\importexport\native\filter\
                 $personNameNode->appendChild($doc->createElementNS($deployment->getNamespace(), 'surname', htmlspecialchars($givenNames[$locale], ENT_COMPAT, 'UTF-8')));
             }
 
+            $this->appendRoleNodes($doc, $personNameNode, $author);
             $this->appendAffiliationsNode($doc, $personNameNode, $author, $locale);
 
             if ($author->getData('orcid')) {
@@ -330,6 +322,29 @@ class PreprintCrossrefXmlFilter extends \PKP\plugins\importexport\native\filter\
         }
 
         return $contributorsNode;
+    }
+
+    /**
+     * Append the contributor roles (Crossref vocabulary) and CRediT roles.
+     */
+    public function appendRoleNodes(DOMDocument $doc, DOMElement $parentNode, Author $author): void
+    {
+        /** @var CrossrefExportDeployment $deployment */
+        $deployment = $this->getDeployment();
+
+        foreach ($author->getContributorRoleIdentifiers() as $roleIdentifier) {
+            $roleNode = $doc->createElementNS($deployment->getNamespace(), 'role');
+            $roleIdentifier = strtolower(str_replace('_', '-', $roleIdentifier));
+            $roleNode->setAttribute('type', $roleIdentifier);
+            $roleNode->setAttribute('vocab', 'crossref');
+            $parentNode->appendChild($roleNode);
+        }
+        foreach ($author->getCreditRoles() as $creditRole) {
+            $roleNode = $doc->createElementNS($deployment->getNamespace(), 'role');
+            $roleNode->setAttribute('type', basename($creditRole['role']));
+            $roleNode->setAttribute('vocab', 'credit');
+            $parentNode->appendChild($roleNode);
+        }
     }
 
     /**
